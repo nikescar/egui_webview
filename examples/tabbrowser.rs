@@ -475,6 +475,16 @@ impl App for BrowserApp {
         };
         save_json("lasttab", &session);
         save_json("favorites", &self.favorites);
+
+        // Hide and drop webviews before winit's X11 XIM cleanup.
+        // Without this, winit panics with GLXBadWindow when unfocusing
+        // the input context on a child GLX window that's already gone.
+        for tab in &mut self.tabs {
+            if let Some(b) = &mut tab.view {
+                b.view.view.set_visible(false).ok();
+            }
+        }
+        self.tabs.clear();
     }
 }
 
