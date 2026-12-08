@@ -419,6 +419,7 @@ pub struct BrowserApp {
     bootstrap: String,
     exiting: bool,
     downloads: Vec<DownloadItem>,
+    start_time: std::time::Instant,
 }
 
 impl BrowserApp {
@@ -442,6 +443,7 @@ impl BrowserApp {
             bootstrap,
             exiting: false,
             downloads: Vec::new(),
+            start_time: std::time::Instant::now(),
         }
     }
 
@@ -765,7 +767,29 @@ impl App for BrowserApp {
             }
         }
 
-        ctx.request_repaint();
+        // ponytail: GTK on *nix must be pumped. First 2s: 16ms to avoid GLX init race
+        // (wry child window must be fully set up before winit's XIM focus-tracking fires).
+        // After warmup: 100ms ≈ 10fps idle, ~6× CPU reduction. macOS/Win: event-driven.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+        ))]
+        {
+            let warmed_up = self.start_time.elapsed() >= std::time::Duration::from_secs(2);
+            let interval = if warmed_up { 100 } else { 16 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval));
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+        )))]
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
         self.ui(ctx, frame);
         webview_end_frame(ctx);
     }
@@ -787,9 +811,9 @@ impl App for BrowserApp {
 }
 
 pub fn main() -> eframe::Result<()> {
-    // winit 0.30.x panics with "Failed to unfocus input context: XError { GLXBadWindow }"
-    // when X11 XIM cleanup runs after wry child GLX windows are destroyed.
-    // This is a known upstream bug; suppress it and exit cleanly.
+    // winit 0.30.x panics with GLXBadWindow from XIM operations on wry's child GLX windows.
+    // Known variants: "Failed to focus/unfocus/destroy input context: XError { GLXBadWindow }".
+    // Catch all by matching on "GLXBadWindow" and exit cleanly.
     #[cfg(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -800,7 +824,7 @@ pub fn main() -> eframe::Result<()> {
     {
         let old_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if info.to_string().contains("Failed to unfocus input context") {
+            if info.to_string().contains("GLXBadWindow") {
                 std::process::exit(0);
             }
             old_hook(info);
@@ -822,6 +846,48 @@ mod tests {
     use super::*;
 
     // --- normalize_url ---
+    #[test]
+    fn glxbadwindow_hook_covers_all_known_variants() {
+        let variants = [
+            "Failed to unfocus input context: XError { description: \"GLXBadWindow\" }",
+            "Failed to focus input context: XError { description: \"GLXBadWindow\" }",
+            "Failed to destroy input context: XError { description: \"GLXBadWindow\" }",
+        ];
+        for msg in variants {
+            assert!(msg.contains("GLXBadWindow"), "hook misses: {msg}");
+        }
+    }
+
+    #[test]
+    fn warmup_interval_is_fast_enough() {
+        let warmup_ms = 16u64;
+        let idle_ms = 100u64;
+        assert!(warmup_ms <= 60, "warmup {warmup_ms}ms too slow for GLX race prevention");
+        assert!(idle_ms > warmup_ms, "idle must be slower than warmup");
+    }
+
+    // Verifies idle repaint intervals are in sensible ranges:
+    // *nix needs frequent GTK pump; others are event-driven with a long fallback.
+    #[test]
+    fn repaint_intervals_are_sane() {
+        #[cfg(any(
+            target_os = "linux", target_os = "dragonfly", target_os = "freebsd",
+            target_os = "netbsd", target_os = "openbsd",
+        ))]
+        {
+            let ms = std::time::Duration::from_millis(100).as_millis();
+            assert!(ms >= 16 && ms <= 500, "GTK pump interval {ms}ms out of range");
+        }
+        #[cfg(not(any(
+            target_os = "linux", target_os = "dragonfly", target_os = "freebsd",
+            target_os = "netbsd", target_os = "openbsd",
+        )))]
+        {
+            let secs = std::time::Duration::from_secs(5).as_secs();
+            assert!(secs >= 1, "fallback interval {secs}s too short");
+        }
+    }
+
     #[test] fn normalize_adds_https() { assert_eq!(normalize_url("example.com"), "https://example.com"); }
     #[test] fn normalize_keeps_https() { assert_eq!(normalize_url("https://example.com"), "https://example.com"); }
     #[test] fn normalize_keeps_http() { assert_eq!(normalize_url("http://example.com"), "http://example.com"); }

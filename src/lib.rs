@@ -167,6 +167,7 @@ impl EguiWebView {
         let view_ref = Arc::new(Mutex::new(None::<Arc<WebView>>));
         let view_ref_weak = view_ref.clone();
         let ctx_clone = ctx.clone();
+        let ctx_load = ctx.clone();
 
         builder = builder
             .with_devtools(true)
@@ -187,12 +188,14 @@ impl EguiWebView {
                 if let Ok(mut queue) = events_clone.lock() {
                     queue.push_back(WebViewEvent::Loaded(url));
                 }
+                ctx_load.request_repaint();
             })
             .with_ipc_handler(move |msg: http::Request<String>| {
                 let result = Self::handle_js_event(msg.body().clone(), &ctx_clone);
                 if let Ok(mut queue) = events_clone2.lock() {
                     queue.push_back(result);
                 }
+                ctx_clone.request_repaint();
             });
 
         let events_nw = events.clone();
@@ -274,6 +277,7 @@ impl EguiWebView {
         let view_ref = Arc::new(Mutex::new(None::<Arc<WebView>>));
         let view_ref_weak = view_ref.clone();
         let ctx_clone = ctx.clone();
+        let ctx_load = ctx.clone();
 
         builder = builder
             .with_devtools(true)
@@ -294,12 +298,14 @@ impl EguiWebView {
                 if let Ok(mut queue) = events_clone.lock() {
                     queue.push_back(WebViewEvent::Loaded(url));
                 }
+                ctx_load.request_repaint();
             })
             .with_ipc_handler(move |msg: http::Request<String>| {
                 let result = Self::handle_js_event(msg.body().clone(), &ctx_clone);
                 if let Ok(mut queue) = events_clone2.lock() {
                     queue.push_back(result);
                 }
+                ctx_clone.request_repaint();
             });
 
         let events_nw = events.clone();
