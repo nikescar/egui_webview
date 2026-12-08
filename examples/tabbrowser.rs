@@ -406,6 +406,7 @@ pub struct BrowserApp {
     userscripts: Vec<UserScript>,
     script_configs: BTreeMap<String, ScriptConfig>,
     bootstrap: String,
+    exiting: bool,
 }
 
 impl BrowserApp {
@@ -427,6 +428,7 @@ impl BrowserApp {
             userscripts,
             script_configs,
             bootstrap,
+            exiting: false,
         }
     }
 
@@ -663,6 +665,24 @@ impl App for BrowserApp {
             }
         }
 
+        // On X11+wry, winit panics (GLXBadWindow) during XI event processing when the
+        // child GLX windows are destroyed. on_exit() is never reached. Save here instead,
+        // then hide webviews so focus moves back to the main window before drop.
+        if !self.exiting && ctx.input(|i| i.viewport().close_requested()) {
+            self.exiting = true;
+            let session = SessionState {
+                tabs: self.tabs.iter().map(|t| t.current_url().to_string()).collect(),
+                active: self.active_tab.unwrap_or(0),
+            };
+            save_json("lasttab", &session);
+            save_json("favorites", &self.favorites);
+            for tab in &mut self.tabs {
+                if let Some(b) = &mut tab.view {
+                    b.view.view.set_visible(false).ok();
+                }
+            }
+        }
+
         if !self.initialized {
             init_webview(ctx);
             egui_extras::install_image_loaders(ctx);
@@ -696,14 +716,14 @@ impl App for BrowserApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let session = SessionState {
-            tabs: self.tabs.iter().map(|t| t.current_url().to_string()).collect(),
-            active: self.active_tab.unwrap_or(0),
-        };
-        save_json("lasttab", &session);
-        save_json("favorites", &self.favorites);
-
-        // Hide and drop webviews before winit's X11 XIM cleanup.
+        if !self.exiting {
+            let session = SessionState {
+                tabs: self.tabs.iter().map(|t| t.current_url().to_string()).collect(),
+                active: self.active_tab.unwrap_or(0),
+            };
+            save_json("lasttab", &session);
+            save_json("favorites", &self.favorites);
+        }
         for tab in &mut self.tabs {
             if let Some(b) = &mut tab.view { b.view.view.set_visible(false).ok(); }
         }
@@ -712,6 +732,9 @@ impl App for BrowserApp {
 }
 
 pub fn main() -> eframe::Result<()> {
+    // winit 0.30.x panics with "Failed to unfocus input context: XError { GLXBadWindow }"
+    // when X11 XIM cleanup runs after wry child GLX windows are destroyed.
+    // This is a known upstream bug; suppress it and exit cleanly.
     #[cfg(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -719,7 +742,17 @@ pub fn main() -> eframe::Result<()> {
         target_os = "netbsd",
         target_os = "openbsd",
     ))]
-    gtk::init().expect("Failed to initialize GTK");
+    {
+        let old_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.to_string().contains("Failed to unfocus input context") {
+                std::process::exit(0);
+            }
+            old_hook(info);
+        }));
+
+        gtk::init().expect("Failed to initialize GTK");
+    }
 
     let native_options = NativeOptions::default();
     eframe::run_native(
