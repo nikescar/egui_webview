@@ -392,6 +392,17 @@ impl Tab {
     }
 }
 
+// --- Downloads ---
+
+#[derive(Debug)]
+enum DownloadState { InProgress, Done, Failed }
+
+struct DownloadItem {
+    url: String,
+    path: std::path::PathBuf,
+    state: DownloadState,
+}
+
 // --- BrowserApp ---
 
 pub struct BrowserApp {
@@ -407,6 +418,7 @@ pub struct BrowserApp {
     script_configs: BTreeMap<String, ScriptConfig>,
     bootstrap: String,
     exiting: bool,
+    downloads: Vec<DownloadItem>,
 }
 
 impl BrowserApp {
@@ -429,6 +441,7 @@ impl BrowserApp {
             script_configs,
             bootstrap,
             exiting: false,
+            downloads: Vec::new(),
         }
     }
 
@@ -565,7 +578,31 @@ impl BrowserApp {
             });
         });
 
-        // 3. Central Panel
+        // 3. Downloads bar
+        if !self.downloads.is_empty() {
+            egui::TopBottomPanel::bottom("downloads_bar").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Downloads:");
+                    for d in &self.downloads {
+                        let icon = match d.state {
+                            DownloadState::InProgress => "⏳",
+                            DownloadState::Done => "✅",
+                            DownloadState::Failed => "❌",
+                        };
+                        let name = d.path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| d.url.clone());
+                        ui.label(format!("{icon} {name}"));
+                        ui.separator();
+                    }
+                    if ui.small_button("Clear done").clicked() {
+                        self.downloads.retain(|d| matches!(d.state, DownloadState::InProgress));
+                    }
+                });
+            });
+        }
+
+        // 4. Central Panel
         CentralPanel::default().show(ctx, |ui| {
             if self.tabs.is_empty() {
                 ui.centered_and_justified(|ui| {
@@ -612,6 +649,7 @@ impl BrowserApp {
 
                 let mut active_loaded_url: Option<String> = None;
                 let mut ipc_msgs: Vec<String> = Vec::new();
+                let mut new_tab_urls: Vec<String> = Vec::new();
 
                 for (idx, tab) in self.tabs.iter_mut().enumerate() {
                     let is_active = Some(idx) == self.active_tab;
@@ -631,6 +669,18 @@ impl BrowserApp {
                                     if is_active { active_loaded_url = Some(url); }
                                 }
                                 WebViewEvent::Ipc(msg) => { ipc_msgs.push(msg); }
+                                WebViewEvent::NewWindowRequest(url) => { new_tab_urls.push(url); }
+                                WebViewEvent::DownloadStarted { url, path } => {
+                                    self.downloads.push(DownloadItem {
+                                        url, path, state: DownloadState::InProgress,
+                                    });
+                                }
+                                WebViewEvent::DownloadCompleted { url, path, success } => {
+                                    if let Some(d) = self.downloads.iter_mut().find(|d| d.url == url) {
+                                        d.state = if success { DownloadState::Done } else { DownloadState::Failed };
+                                        if let Some(p) = path { d.path = p; }
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -644,6 +694,11 @@ impl BrowserApp {
                     if let Ok(cfg_msg) = serde_json::from_str::<CfgMsg>(&msg) {
                         apply_cfg(&mut self.script_configs, cfg_msg, &self.userscripts);
                     }
+                }
+
+                // Open new tabs requested by "Open Link in New Window" context menu
+                for url in new_tab_urls {
+                    self.add_tab(ui.ctx(), frame, &url);
                 }
             }
         });
@@ -955,6 +1010,39 @@ mod tests {
         let msg = CfgMsg::Del { script_id: "s".to_string(), key: "k".to_string() };
         apply_cfg(&mut configs, msg, &[script]);
         assert!(configs["s"].values.get("k").is_none());
+    }
+
+    // --- DownloadItem state ---
+    #[test]
+    fn download_item_starts_in_progress() {
+        let d = DownloadItem {
+            url: "https://example.com/f.zip".to_string(),
+            path: std::path::PathBuf::from("/home/user/Downloads/f.zip"),
+            state: DownloadState::InProgress,
+        };
+        assert!(matches!(d.state, DownloadState::InProgress));
+    }
+
+    #[test]
+    fn download_item_transitions_to_done() {
+        let mut d = DownloadItem {
+            url: "https://example.com/f.zip".to_string(),
+            path: std::path::PathBuf::from("/home/user/Downloads/f.zip"),
+            state: DownloadState::InProgress,
+        };
+        d.state = DownloadState::Done;
+        assert!(matches!(d.state, DownloadState::Done));
+    }
+
+    #[test]
+    fn download_item_transitions_to_failed() {
+        let mut d = DownloadItem {
+            url: "https://example.com/f.zip".to_string(),
+            path: std::path::PathBuf::from("/home/user/Downloads/f.zip"),
+            state: DownloadState::InProgress,
+        };
+        d.state = DownloadState::Failed;
+        assert!(matches!(d.state, DownloadState::Failed));
     }
 
     // helper used in build_bootstrap test

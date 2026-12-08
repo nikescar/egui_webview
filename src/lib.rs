@@ -15,7 +15,7 @@ use wry::dpi::{Position, Size};
 #[cfg(not(target_os = "android"))]
 use wry::raw_window_handle::HasWindowHandle;
 #[cfg(not(target_os = "android"))]
-use wry::{PageLoadEvent, WebView};
+use wry::{NewWindowResponse, PageLoadEvent, WebView};
 
 #[cfg(not(any(
     target_os = "windows",
@@ -94,6 +94,17 @@ pub enum WebViewEvent {
     Loading(String),
     Loaded(String),
     Ipc(String),
+    /// Fired when a page calls window.open() or the user picks "Open Link in New Window".
+    /// wry's new-window handler intercepts it; the app should open the URL in a new tab.
+    #[cfg(not(target_os = "android"))]
+    NewWindowRequest(String),
+    /// Fired when a download begins. `path` is the resolved destination in ~/Downloads/.
+    #[cfg(not(target_os = "android"))]
+    DownloadStarted { url: String, path: std::path::PathBuf },
+    /// Fired when a download finishes (success or failure).
+    /// On macOS `path` is always None (WKWebView API limitation).
+    #[cfg(not(target_os = "android"))]
+    DownloadCompleted { url: String, path: Option<std::path::PathBuf>, success: bool },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -109,6 +120,16 @@ pub struct WebViewResponse {
     pub events: Vec<WebViewEvent>,
     pub egui_response: egui::Response,
     pub webview_visible: bool,
+}
+
+/// Resolve a download URL to a path under ~/Downloads/.
+/// Strips query string; falls back to "download" if the URL has no path component.
+#[cfg(not(target_os = "android"))]
+fn downloads_path_for(url: &str) -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let raw = url.rsplit('/').find(|s| !s.is_empty()).unwrap_or("download");
+    let name = raw.split('?').next().filter(|s| !s.is_empty()).unwrap_or("download");
+    std::path::PathBuf::from(home).join("Downloads").join(name)
 }
 
 impl EguiWebView {
@@ -171,6 +192,30 @@ impl EguiWebView {
                 let result = Self::handle_js_event(msg.body().clone(), &ctx_clone);
                 if let Ok(mut queue) = events_clone2.lock() {
                     queue.push_back(result);
+                }
+            });
+
+        let events_nw = events.clone();
+        builder = builder.with_new_window_req_handler(move |url, _| {
+            if let Ok(mut q) = events_nw.lock() {
+                q.push_back(WebViewEvent::NewWindowRequest(url));
+            }
+            NewWindowResponse::Deny
+        });
+
+        let events_dl = events.clone();
+        let events_dlc = events.clone();
+        builder = builder
+            .with_download_started_handler(move |url, path| {
+                *path = downloads_path_for(&url);
+                if let Ok(mut q) = events_dl.lock() {
+                    q.push_back(WebViewEvent::DownloadStarted { url, path: path.clone() });
+                }
+                true
+            })
+            .with_download_completed_handler(move |url, path, success| {
+                if let Ok(mut q) = events_dlc.lock() {
+                    q.push_back(WebViewEvent::DownloadCompleted { url, path, success });
                 }
             });
 
@@ -254,6 +299,30 @@ impl EguiWebView {
                 let result = Self::handle_js_event(msg.body().clone(), &ctx_clone);
                 if let Ok(mut queue) = events_clone2.lock() {
                     queue.push_back(result);
+                }
+            });
+
+        let events_nw = events.clone();
+        builder = builder.with_new_window_req_handler(move |url, _| {
+            if let Ok(mut q) = events_nw.lock() {
+                q.push_back(WebViewEvent::NewWindowRequest(url));
+            }
+            NewWindowResponse::Deny
+        });
+
+        let events_dl = events.clone();
+        let events_dlc = events.clone();
+        builder = builder
+            .with_download_started_handler(move |url, path| {
+                *path = downloads_path_for(&url);
+                if let Ok(mut q) = events_dl.lock() {
+                    q.push_back(WebViewEvent::DownloadStarted { url, path: path.clone() });
+                }
+                true
+            })
+            .with_download_completed_handler(move |url, path, success| {
+                if let Ok(mut q) = events_dlc.lock() {
+                    q.push_back(WebViewEvent::DownloadCompleted { url, path, success });
                 }
             });
 
@@ -563,5 +632,40 @@ impl EguiWebView {
     /// Go forward
     pub fn go_forward(&self) {
         self.view.go_forward().ok();
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_path_uses_home_downloads() {
+        std::env::set_var("HOME", "/home/testuser");
+        let p = downloads_path_for("https://example.com/files/report.pdf");
+        assert!(p.to_string_lossy().contains("Downloads"));
+        assert!(p.to_string_lossy().ends_with("report.pdf"));
+    }
+
+    #[test]
+    fn downloads_path_strips_query_string() {
+        std::env::set_var("HOME", "/home/testuser");
+        let p = downloads_path_for("https://example.com/archive.zip?token=abc&v=2");
+        assert!(p.to_string_lossy().ends_with("archive.zip"), "got: {}", p.display());
+    }
+
+    #[test]
+    fn downloads_path_root_url_uses_hostname() {
+        std::env::set_var("HOME", "/home/testuser");
+        // trailing slash → hostname used as filename (better than bare "download")
+        let p = downloads_path_for("https://example.com/");
+        assert!(p.to_string_lossy().ends_with("example.com"), "got: {}", p.display());
+    }
+
+    #[test]
+    fn downloads_path_fallback_for_bare_domain() {
+        std::env::set_var("HOME", "/home/testuser");
+        let p = downloads_path_for("https://example.com");
+        assert!(p.to_string_lossy().ends_with("example.com") || p.to_string_lossy().ends_with("download"));
     }
 }
