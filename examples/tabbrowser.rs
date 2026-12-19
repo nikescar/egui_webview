@@ -420,6 +420,8 @@ pub struct BrowserApp {
     exiting: bool,
     downloads: Vec<DownloadItem>,
     start_time: std::time::Instant,
+    #[cfg(debug_assertions)]
+    show_profiler: bool,
 }
 
 impl BrowserApp {
@@ -444,6 +446,8 @@ impl BrowserApp {
             exiting: false,
             downloads: Vec::new(),
             start_time: std::time::Instant::now(),
+            #[cfg(debug_assertions)]
+            show_profiler: false,
         }
     }
 
@@ -577,6 +581,14 @@ impl BrowserApp {
                     self.navigate_active(&url);
                 }
                 if ui.button("★").clicked() { self.star_current(); }
+
+                #[cfg(debug_assertions)]
+                {
+                    ui.separator();
+                    if ui.checkbox(&mut self.show_profiler, "⏱").changed() {
+                        puffin::set_scopes_on(self.show_profiler);
+                    }
+                }
             });
         });
 
@@ -722,6 +734,11 @@ impl App for BrowserApp {
             }
         }
 
+        #[cfg(debug_assertions)]
+        puffin::GlobalProfiler::lock().new_frame();
+        #[cfg(debug_assertions)]
+        puffin::profile_function!();
+
         // On X11+wry, winit panics (GLXBadWindow) during XI event processing when the
         // child GLX windows are destroyed. on_exit() is never reached. Save here instead,
         // then hide webviews so focus moves back to the main window before drop.
@@ -797,6 +814,10 @@ impl App for BrowserApp {
             target_os = "openbsd",
         )))]
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        #[cfg(debug_assertions)]
+        if self.show_profiler {
+            puffin_egui::profiler_window(ctx);
+        }
         self.ui(ctx, frame);
         webview_end_frame(ctx);
     }
