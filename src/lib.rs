@@ -70,7 +70,11 @@ impl Drop for EguiWebView {
         println!("🗑️  Dropping EguiWebView {:?}", self.id);
         println!("   Arc strong count: {}", Arc::strong_count(&self.view));
 
-        // Explicitly hide the webview before dropping
+        // Abort the current page immediately so WebKit stops JS/network/rendering.
+        // Without this, the WebKitWebProcess keeps running the old page and its
+        // callbacks keep firing request_repaint(), holding CPU high after drop.
+        #[cfg(not(target_os = "android"))]
+        self.view.load_url("about:blank").ok();
         self.view.set_visible(false).ok();
     }
 }

@@ -769,7 +769,7 @@ impl App for BrowserApp {
 
         // ponytail: GTK on *nix must be pumped. First 2s: 16ms to avoid GLX init race
         // (wry child window must be fully set up before winit's XIM focus-tracking fires).
-        // After warmup: 100ms ≈ 10fps idle, ~6× CPU reduction. macOS/Win: event-driven.
+        // After warmup: 100ms with webviews, 5s without (near event-driven). macOS/Win: event-driven.
         #[cfg(any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -778,8 +778,15 @@ impl App for BrowserApp {
             target_os = "openbsd",
         ))]
         {
+            let has_webviews = self.tabs.iter().any(|t| t.view.is_some());
             let warmed_up = self.start_time.elapsed() >= std::time::Duration::from_secs(2);
-            let interval = if warmed_up { 100 } else { 16 };
+            let interval = if !has_webviews {
+                5_000 // no live webviews: near event-driven
+            } else if !warmed_up {
+                16
+            } else {
+                100
+            };
             ctx.request_repaint_after(std::time::Duration::from_millis(interval));
         }
         #[cfg(not(any(
