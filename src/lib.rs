@@ -164,8 +164,8 @@ impl EguiWebView {
         builder = build(builder);
 
         #[allow(clippy::arc_with_non_send_sync)]
-        let view_ref = Arc::new(Mutex::new(None::<Arc<WebView>>));
-        let view_ref_weak = view_ref.clone();
+        let view_ref = Arc::new(Mutex::new(None::<Weak<WebView>>));
+        let view_ref_for_closure = view_ref.clone();
         let ctx_clone = ctx.clone();
         let ctx_load = ctx.clone();
 
@@ -174,10 +174,12 @@ impl EguiWebView {
             .with_on_page_load_handler(move |event, url| {
                 match event {
                     PageLoadEvent::Started => {
-                        if let Ok(guard) = view_ref_weak.lock() {
-                            if let Some(view) = guard.as_ref() {
-                                if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
-                                    println!("Error loading webview script: {err}");
+                        if let Ok(guard) = view_ref_for_closure.lock() {
+                            if let Some(weak) = guard.as_ref() {
+                                if let Some(view) = weak.upgrade() {
+                                    if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
+                                        println!("Error loading webview script: {err}");
+                                    }
                                 }
                             }
                         }
@@ -226,7 +228,7 @@ impl EguiWebView {
         #[allow(clippy::arc_with_non_send_sync)]
         let web_view = Arc::new(builder.build_gtk(container).unwrap());
 
-        *view_ref.lock().unwrap() = Some(web_view.clone());
+        *view_ref.lock().unwrap() = Some(Arc::downgrade(&web_view));
 
         // Set visible once - never toggle visibility for performance
         web_view.set_visible(true).ok();
@@ -274,8 +276,8 @@ impl EguiWebView {
         builder = build(builder);
 
         #[allow(clippy::arc_with_non_send_sync)]
-        let view_ref = Arc::new(Mutex::new(None::<Arc<WebView>>));
-        let view_ref_weak = view_ref.clone();
+        let view_ref = Arc::new(Mutex::new(None::<Weak<WebView>>));
+        let view_ref_for_closure = view_ref.clone();
         let ctx_clone = ctx.clone();
         let ctx_load = ctx.clone();
 
@@ -284,10 +286,12 @@ impl EguiWebView {
             .with_on_page_load_handler(move |event, url| {
                 match event {
                     PageLoadEvent::Started => {
-                        if let Ok(guard) = view_ref_weak.lock() {
-                            if let Some(view) = guard.as_ref() {
-                                if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
-                                    println!("Error loading webview script: {err}");
+                        if let Ok(guard) = view_ref_for_closure.lock() {
+                            if let Some(weak) = guard.as_ref() {
+                                if let Some(view) = weak.upgrade() {
+                                    if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
+                                        println!("Error loading webview script: {err}");
+                                    }
                                 }
                             }
                         }
@@ -335,7 +339,7 @@ impl EguiWebView {
         #[allow(clippy::arc_with_non_send_sync)]
         let web_view = Arc::new(builder.build_as_child(window).unwrap());
 
-        *view_ref.lock().unwrap() = Some(web_view.clone());
+        *view_ref.lock().unwrap() = Some(Arc::downgrade(&web_view));
 
         // Set visible once - never toggle visibility for performance
         web_view.set_visible(true).ok();
