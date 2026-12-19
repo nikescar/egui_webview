@@ -23,3 +23,5 @@ jni = { version = "0.21", default-features = false }
 
 [dev-dependencies]
 eframe = { version = "0.33", default-features = false, features = ["default_fonts","glow","x11", "wayland"] }
+puffin = "0.20"
+puffin_egui = "0.30"

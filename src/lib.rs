@@ -15,7 +15,7 @@ use wry::dpi::{Position, Size};
 #[cfg(not(target_os = "android"))]
 use wry::raw_window_handle::HasWindowHandle;
 #[cfg(not(target_os = "android"))]
-use wry::{PageLoadEvent, WebView};
+use wry::{NewWindowResponse, PageLoadEvent, WebView};
 
 #[cfg(not(any(
     target_os = "windows",
@@ -70,7 +70,11 @@ impl Drop for EguiWebView {
         println!("🗑️  Dropping EguiWebView {:?}", self.id);
         println!("   Arc strong count: {}", Arc::strong_count(&self.view));
 
-        // Explicitly hide the webview before dropping
+        // Abort the current page immediately so WebKit stops JS/network/rendering.
+        // Without this, the WebKitWebProcess keeps running the old page and its
+        // callbacks keep firing request_repaint(), holding CPU high after drop.
+        #[cfg(not(target_os = "android"))]
+        self.view.load_url("about:blank").ok();
         self.view.set_visible(false).ok();
     }
 }
@@ -94,6 +98,17 @@ pub enum WebViewEvent {
     Loading(String),
     Loaded(String),
     Ipc(String),
+    /// Fired when a page calls window.open() or the user picks "Open Link in New Window".
+    /// wry's new-window handler intercepts it; the app should open the URL in a new tab.
+    #[cfg(not(target_os = "android"))]
+    NewWindowRequest(String),
+    /// Fired when a download begins. `path` is the resolved destination in ~/Downloads/.
+    #[cfg(not(target_os = "android"))]
+    DownloadStarted { url: String, path: std::path::PathBuf },
+    /// Fired when a download finishes (success or failure).
+    /// On macOS `path` is always None (WKWebView API limitation).
+    #[cfg(not(target_os = "android"))]
+    DownloadCompleted { url: String, path: Option<std::path::PathBuf>, success: bool },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -109,6 +124,16 @@ pub struct WebViewResponse {
     pub events: Vec<WebViewEvent>,
     pub egui_response: egui::Response,
     pub webview_visible: bool,
+}
+
+/// Resolve a download URL to a path under ~/Downloads/.
+/// Strips query string; falls back to "download" if the URL has no path component.
+#[cfg(not(target_os = "android"))]
+fn downloads_path_for(url: &str) -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let raw = url.rsplit('/').find(|s| !s.is_empty()).unwrap_or("download");
+    let name = raw.split('?').next().filter(|s| !s.is_empty()).unwrap_or("download");
+    std::path::PathBuf::from(home).join("Downloads").join(name)
 }
 
 impl EguiWebView {
@@ -143,34 +168,63 @@ impl EguiWebView {
         builder = build(builder);
 
         #[allow(clippy::arc_with_non_send_sync)]
-        let view_ref = Arc::new(Mutex::new(None::<Arc<WebView>>));
-        let view_ref_weak = view_ref.clone();
+        let view_ref = Arc::new(Mutex::new(None::<Weak<WebView>>));
+        let view_ref_for_closure = view_ref.clone();
         let ctx_clone = ctx.clone();
+        let ctx_load = ctx.clone();
 
         builder = builder
             .with_devtools(true)
             .with_on_page_load_handler(move |event, url| {
                 match event {
-                    PageLoadEvent::Started => {
-                        if let Ok(guard) = view_ref_weak.lock() {
-                            if let Some(view) = guard.as_ref() {
-                                if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
-                                    println!("Error loading webview script: {err}");
+                    PageLoadEvent::Started => {}
+                    PageLoadEvent::Finished => {
+                        if let Ok(guard) = view_ref_for_closure.lock() {
+                            if let Some(weak) = guard.as_ref() {
+                                if let Some(view) = weak.upgrade() {
+                                    if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
+                                        println!("Error loading webview script: {err}");
+                                    }
                                 }
                             }
                         }
                     }
-                    PageLoadEvent::Finished => {}
                 }
 
                 if let Ok(mut queue) = events_clone.lock() {
                     queue.push_back(WebViewEvent::Loaded(url));
                 }
+                ctx_load.request_repaint();
             })
             .with_ipc_handler(move |msg: http::Request<String>| {
                 let result = Self::handle_js_event(msg.body().clone(), &ctx_clone);
                 if let Ok(mut queue) = events_clone2.lock() {
                     queue.push_back(result);
+                }
+                ctx_clone.request_repaint();
+            });
+
+        let events_nw = events.clone();
+        builder = builder.with_new_window_req_handler(move |url, _| {
+            if let Ok(mut q) = events_nw.lock() {
+                q.push_back(WebViewEvent::NewWindowRequest(url));
+            }
+            NewWindowResponse::Deny
+        });
+
+        let events_dl = events.clone();
+        let events_dlc = events.clone();
+        builder = builder
+            .with_download_started_handler(move |url, path| {
+                *path = downloads_path_for(&url);
+                if let Ok(mut q) = events_dl.lock() {
+                    q.push_back(WebViewEvent::DownloadStarted { url, path: path.clone() });
+                }
+                true
+            })
+            .with_download_completed_handler(move |url, path, success| {
+                if let Ok(mut q) = events_dlc.lock() {
+                    q.push_back(WebViewEvent::DownloadCompleted { url, path, success });
                 }
             });
 
@@ -178,7 +232,7 @@ impl EguiWebView {
         #[allow(clippy::arc_with_non_send_sync)]
         let web_view = Arc::new(builder.build_gtk(container).unwrap());
 
-        *view_ref.lock().unwrap() = Some(web_view.clone());
+        *view_ref.lock().unwrap() = Some(Arc::downgrade(&web_view));
 
         // Set visible once - never toggle visibility for performance
         web_view.set_visible(true).ok();
@@ -200,6 +254,7 @@ impl EguiWebView {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn new(
         ctx: &Context,
         id: impl Into<Id>,
@@ -225,41 +280,70 @@ impl EguiWebView {
         builder = build(builder);
 
         #[allow(clippy::arc_with_non_send_sync)]
-        let view_ref = Arc::new(Mutex::new(None::<Arc<WebView>>));
-        let view_ref_weak = view_ref.clone();
+        let view_ref = Arc::new(Mutex::new(None::<Weak<WebView>>));
+        let view_ref_for_closure = view_ref.clone();
         let ctx_clone = ctx.clone();
+        let ctx_load = ctx.clone();
 
         builder = builder
             .with_devtools(true)
             .with_on_page_load_handler(move |event, url| {
                 match event {
-                    PageLoadEvent::Started => {
-                        if let Ok(guard) = view_ref_weak.lock() {
-                            if let Some(view) = guard.as_ref() {
-                                if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
-                                    println!("Error loading webview script: {err}");
+                    PageLoadEvent::Started => {}
+                    PageLoadEvent::Finished => {
+                        if let Ok(guard) = view_ref_for_closure.lock() {
+                            if let Some(weak) = guard.as_ref() {
+                                if let Some(view) = weak.upgrade() {
+                                    if let Err(err) = view.evaluate_script(include_str!("webview.js")) {
+                                        println!("Error loading webview script: {err}");
+                                    }
                                 }
                             }
                         }
                     }
-                    PageLoadEvent::Finished => {}
                 }
 
                 if let Ok(mut queue) = events_clone.lock() {
                     queue.push_back(WebViewEvent::Loaded(url));
                 }
+                ctx_load.request_repaint();
             })
             .with_ipc_handler(move |msg: http::Request<String>| {
                 let result = Self::handle_js_event(msg.body().clone(), &ctx_clone);
                 if let Ok(mut queue) = events_clone2.lock() {
                     queue.push_back(result);
                 }
+                ctx_clone.request_repaint();
+            });
+
+        let events_nw = events.clone();
+        builder = builder.with_new_window_req_handler(move |url, _| {
+            if let Ok(mut q) = events_nw.lock() {
+                q.push_back(WebViewEvent::NewWindowRequest(url));
+            }
+            NewWindowResponse::Deny
+        });
+
+        let events_dl = events.clone();
+        let events_dlc = events.clone();
+        builder = builder
+            .with_download_started_handler(move |url, path| {
+                *path = downloads_path_for(&url);
+                if let Ok(mut q) = events_dl.lock() {
+                    q.push_back(WebViewEvent::DownloadStarted { url, path: path.clone() });
+                }
+                true
+            })
+            .with_download_completed_handler(move |url, path, success| {
+                if let Ok(mut q) = events_dlc.lock() {
+                    q.push_back(WebViewEvent::DownloadCompleted { url, path, success });
+                }
             });
 
         #[allow(clippy::arc_with_non_send_sync)]
         let web_view = Arc::new(builder.build_as_child(window).unwrap());
 
-        *view_ref.lock().unwrap() = Some(web_view.clone());
+        *view_ref.lock().unwrap() = Some(Arc::downgrade(&web_view));
 
         // Set visible once - never toggle visibility for performance
         web_view.set_visible(true).ok();
@@ -322,6 +406,7 @@ impl EguiWebView {
             .ok();
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn ui(&mut self, ui: &mut Ui, size: Vec2) -> WebViewResponse {
         let response = ui.allocate_response(size, Sense::click());
 
@@ -366,44 +451,54 @@ impl EguiWebView {
 
         // Convert egui points to physical pixels using pixels_per_point
         // This handles different DPI/zoom ratios across monitors
-        let pixels_per_point = ui.ctx().pixels_per_point();
-        let physical_rect = response.rect * pixels_per_point;
+        #[cfg(not(target_os = "android"))]
+        {
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            let physical_rect = response.rect * pixels_per_point;
 
-        // Only update bounds if size/position changed (major performance optimization)
-        let new_bounds = wry::Rect {
-            position: Position::Physical(wry::dpi::PhysicalPosition::new(
-                physical_rect.min.x as i32,
-                physical_rect.min.y as i32,
-            )),
-            size: Size::Physical(wry::dpi::PhysicalSize::new(
-                physical_rect.width() as u32,
-                physical_rect.height() as u32,
-            )),
-        };
-
-        // Compare bounds manually since wry::Rect doesn't implement PartialEq
-        let bounds_changed = if let Some(last) = &self.last_bounds {
-            // Extract physical positions and sizes for comparison
-            let (last_x, last_y) = match last.position {
-                Position::Physical(p) => (p.x, p.y),
-                Position::Logical(p) => (p.x as i32, p.y as i32),
-            };
-            let (last_w, last_h) = match last.size {
-                Size::Physical(s) => (s.width, s.height),
-                Size::Logical(s) => (s.width as u32, s.height as u32),
+            // Only update bounds if size/position changed (major performance optimization)
+            let new_bounds = wry::Rect {
+                position: Position::Physical(wry::dpi::PhysicalPosition::new(
+                    physical_rect.min.x as i32,
+                    physical_rect.min.y as i32,
+                )),
+                size: Size::Physical(wry::dpi::PhysicalSize::new(
+                    physical_rect.width() as u32,
+                    physical_rect.height() as u32,
+                )),
             };
 
-            last_x != physical_rect.min.x as i32
-                || last_y != physical_rect.min.y as i32
-                || last_w != physical_rect.width() as u32
-                || last_h != physical_rect.height() as u32
-        } else {
-            true // First time, always update
-        };
+            // Compare bounds manually since wry::Rect doesn't implement PartialEq
+            let bounds_changed = if let Some(last) = &self.last_bounds {
+                // Extract physical positions and sizes for comparison
+                let (last_x, last_y) = match last.position {
+                    Position::Physical(p) => (p.x, p.y),
+                    Position::Logical(p) => (p.x as i32, p.y as i32),
+                };
+                let (last_w, last_h) = match last.size {
+                    Size::Physical(s) => (s.width, s.height),
+                    Size::Logical(s) => (s.width as u32, s.height as u32),
+                };
 
-        if bounds_changed {
-            self.view.set_bounds(new_bounds).ok();
-            self.last_bounds = Some(new_bounds);
+                last_x != physical_rect.min.x as i32
+                    || last_y != physical_rect.min.y as i32
+                    || last_w != physical_rect.width() as u32
+                    || last_h != physical_rect.height() as u32
+            } else {
+                true // First time, always update
+            };
+
+            if bounds_changed {
+                self.view.set_bounds(new_bounds).ok();
+                self.last_bounds = Some(new_bounds);
+            }
+        }
+
+        // Android: bounds management handled by Android layout system
+        #[cfg(target_os = "android")]
+        {
+            // Android WebView bounds are managed by the view hierarchy
+            // No need to manually set bounds here
         }
 
         WebViewResponse {
@@ -415,9 +510,17 @@ impl EguiWebView {
 
 }
 
+#[cfg(not(target_os = "android"))]
 #[derive(Clone, Debug)]
 struct GlobalWebViewState {
     views: HashMap<Id, Weak<WebView>>,
+    rendered_this_frame: HashSet<Id>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug)]
+struct GlobalWebViewState {
+    views: HashMap<Id, Weak<android_webview::AndroidWebView>>,
     rendered_this_frame: HashSet<Id>,
 }
 
@@ -543,5 +646,40 @@ impl EguiWebView {
     /// Go forward
     pub fn go_forward(&self) {
         self.view.go_forward().ok();
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_path_uses_home_downloads() {
+        std::env::set_var("HOME", "/home/testuser");
+        let p = downloads_path_for("https://example.com/files/report.pdf");
+        assert!(p.to_string_lossy().contains("Downloads"));
+        assert!(p.to_string_lossy().ends_with("report.pdf"));
+    }
+
+    #[test]
+    fn downloads_path_strips_query_string() {
+        std::env::set_var("HOME", "/home/testuser");
+        let p = downloads_path_for("https://example.com/archive.zip?token=abc&v=2");
+        assert!(p.to_string_lossy().ends_with("archive.zip"), "got: {}", p.display());
+    }
+
+    #[test]
+    fn downloads_path_root_url_uses_hostname() {
+        std::env::set_var("HOME", "/home/testuser");
+        // trailing slash → hostname used as filename (better than bare "download")
+        let p = downloads_path_for("https://example.com/");
+        assert!(p.to_string_lossy().ends_with("example.com"), "got: {}", p.display());
+    }
+
+    #[test]
+    fn downloads_path_fallback_for_bare_domain() {
+        std::env::set_var("HOME", "/home/testuser");
+        let p = downloads_path_for("https://example.com");
+        assert!(p.to_string_lossy().ends_with("example.com") || p.to_string_lossy().ends_with("download"));
     }
 }

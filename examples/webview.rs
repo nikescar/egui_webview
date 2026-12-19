@@ -129,6 +129,8 @@ pub fn main() -> eframe::Result<()> {
 
     let mut windows = vec![];
     let mut count = 0;
+    let mut initialized = false;
+    let start = std::time::Instant::now();
 
     eframe::run_ui_native(
         "Dnd Example App",
@@ -148,12 +150,31 @@ pub fn main() -> eframe::Result<()> {
                 }
             }
 
-            egui_extras::install_image_loaders(ui.ctx());
+            if !initialized {
+                egui_extras::install_image_loaders(ui.ctx());
+                initialized = true;
+            }
 
-            // CRITICAL: Request continuous repainting for responsive webview input
-            // Without this, egui only repaints on UI interaction, causing 3+ second delays
-            // when typing in webview textboxes or interacting with webview content
-            ui.ctx().request_repaint();
+            // 16ms during 2s warmup (GLX init), then 100ms (~10fps idle)
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd",
+            ))]
+            {
+                let interval = if start.elapsed() < std::time::Duration::from_secs(2) { 16 } else { 100 };
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(interval));
+            }
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd",
+            )))]
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
 
             CentralPanel::default().show(ui, |ui| {
                 if windows.is_empty() || ui.button("New Window").clicked() {

@@ -67,6 +67,9 @@ impl AndroidWebView {
         // Create global reference to keep WebView alive
         let webview = env.new_global_ref(&webview_local)?;
 
+        // Drop env to release borrow on vm before moving it
+        drop(env);
+
         Ok(Self { vm, webview })
     }
 
@@ -216,6 +219,21 @@ impl AndroidWebView {
     pub fn set_bounds(&self, _bounds: (i32, i32, u32, u32)) -> Result<(), Box<dyn Error>> {
         // Android view bounds are set by the layout manager
         // Would need to call setLayoutParams if we had the parent ViewGroup
+        Ok(())
+    }
+
+    /// Evaluate JavaScript code
+    pub fn evaluate_script(&self, script: &str) -> Result<(), Box<dyn Error>> {
+        let mut env = self.vm.attach_current_thread()?;
+        let script_string = env.new_string(script)?;
+
+        env.call_method(
+            self.webview.as_obj(),
+            "evaluateJavascript",
+            "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
+            &[JValue::Object(&script_string), JValue::Object(&JObject::null())],
+        )?;
+
         Ok(())
     }
 }
