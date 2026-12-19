@@ -447,7 +447,7 @@ impl BrowserApp {
             downloads: Vec::new(),
             start_time: std::time::Instant::now(),
             #[cfg(debug_assertions)]
-            show_profiler: false,
+            show_profiler: true,
         }
     }
 
@@ -876,6 +876,9 @@ pub fn main() -> eframe::Result<()> {
 
         gtk::init().expect("Failed to initialize GTK");
     }
+
+    #[cfg(debug_assertions)]
+    puffin::set_scopes_on(true);
 
     let native_options = NativeOptions::default();
     eframe::run_native(
