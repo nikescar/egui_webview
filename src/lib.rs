@@ -173,7 +173,8 @@ impl EguiWebView {
             .with_devtools(true)
             .with_on_page_load_handler(move |event, url| {
                 match event {
-                    PageLoadEvent::Started => {
+                    PageLoadEvent::Started => {}
+                    PageLoadEvent::Finished => {
                         if let Ok(guard) = view_ref_for_closure.lock() {
                             if let Some(weak) = guard.as_ref() {
                                 if let Some(view) = weak.upgrade() {
@@ -184,7 +185,6 @@ impl EguiWebView {
                             }
                         }
                     }
-                    PageLoadEvent::Finished => {}
                 }
 
                 if let Ok(mut queue) = events_clone.lock() {
@@ -285,7 +285,8 @@ impl EguiWebView {
             .with_devtools(true)
             .with_on_page_load_handler(move |event, url| {
                 match event {
-                    PageLoadEvent::Started => {
+                    PageLoadEvent::Started => {}
+                    PageLoadEvent::Finished => {
                         if let Ok(guard) = view_ref_for_closure.lock() {
                             if let Some(weak) = guard.as_ref() {
                                 if let Some(view) = weak.upgrade() {
@@ -296,7 +297,6 @@ impl EguiWebView {
                             }
                         }
                     }
-                    PageLoadEvent::Finished => {}
                 }
 
                 if let Ok(mut queue) = events_clone.lock() {
