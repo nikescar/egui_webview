@@ -44,6 +44,21 @@ The WebView is positioned as a child window overlaid on the egui canvas.
 | Android  | Android WebView (JNI) | 🧪 Experimental |
 | iOS      | — | ❌ Not supported |
 
+### Android limitations
+
+Android `WebView` is a native `android.webkit.WebView` that lives in Android's View hierarchy, composited by Android's compositor as a **separate layer above** egui's `GLSurfaceView`. The two renderers are independent stacks.
+
+| Capability | Available |
+|------------|-----------|
+| Full-screen or fixed-rect overlay | ✅ |
+| Floating egui `Window` containing a WebView | ❌ |
+| Clipping WebView to egui panel bounds | ❌ |
+| WebView respecting egui draw order (behind other widgets) | ❌ |
+
+True embedding (clip, scroll, composited draw order) would require capturing the WebView output to a `Bitmap`/texture and uploading it as an egui `TextureHandle` — not currently implemented.
+
+wry also requires `WryActivity` as the main `Activity`, meaning the WebView is activity-scoped and cannot be scoped to a sub-window of egui.
+
 ---
 
 ## Requirements
