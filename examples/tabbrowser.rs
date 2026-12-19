@@ -566,6 +566,14 @@ impl BrowserApp {
 
                 ui.separator();
 
+                #[cfg(debug_assertions)]
+                {
+                    if ui.checkbox(&mut self.show_profiler, "⏱").changed() {
+                        puffin::set_scopes_on(self.show_profiler);
+                    }
+                    ui.separator();
+                }
+
                 ui.label("URL:");
                 let response = ui.add(
                     TextEdit::singleline(&mut self.url_input)
@@ -581,14 +589,6 @@ impl BrowserApp {
                     self.navigate_active(&url);
                 }
                 if ui.button("★").clicked() { self.star_current(); }
-
-                #[cfg(debug_assertions)]
-                {
-                    ui.separator();
-                    if ui.checkbox(&mut self.show_profiler, "⏱").changed() {
-                        puffin::set_scopes_on(self.show_profiler);
-                    }
-                }
             });
         });
 
