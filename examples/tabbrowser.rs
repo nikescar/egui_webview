@@ -818,6 +818,22 @@ impl App for BrowserApp {
 }
 
 pub fn main() -> eframe::Result<()> {
+    // wry's webkitgtk backend can only embed a child WebView into an X11 window (via XEmbed);
+    // under a native Wayland session `build_as_child` fails with `UnsupportedWindowHandle`.
+    // Force winit and GTK onto X11 (via XWayland) before any window/display is created.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    ))]
+    // Safety: called at the very start of `main`, before any other threads exist.
+    unsafe {
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+
     // winit 0.30.x panics with GLXBadWindow from XIM operations on wry's child GLX windows.
     // Known variants: "Failed to focus/unfocus/destroy input context: XError { GLXBadWindow }".
     // Catch all by matching on "GLXBadWindow" and exit cleanly.
